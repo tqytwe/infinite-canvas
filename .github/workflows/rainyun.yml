@@ -1,0 +1,68 @@
+name: Build and deploy to Rainyun
+
+on:
+  push:
+    branches: [play/main, upgrade/official-v071-20260920, main, migration/rainyun-ci-preflight]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: rainyun-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      (github.ref == 'refs/heads/migration/rainyun-ci-preflight' && github.repository_owner == 'tqytwe') ||
+      (github.repository == 'tqytwe/sub2api' && github.ref == 'refs/heads/play/main') ||
+      (github.repository == 'tqytwe/infinite-canvas' && github.ref == 'refs/heads/upgrade/official-v071-20260920') ||
+      (github.repository == 'tqytwe/BEpusdt' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and publish the image
+        id: build
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REPOSITORY,,}" in
+            tqytwe/sub2api) service=sub2api; file=Dockerfile; opts=(--build-arg "COMMIT=$GITHUB_SHA") ;;
+            tqytwe/infinite-canvas) service=canvas; file=Dockerfile; opts=() ;;
+            tqytwe/bepusdt) service=bepusdt; file=dockerfile; opts=() ;;
+          esac
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-rainyun"
+          export DOCKER_CONFIG="$RUNNER_TEMP/rainyun-docker"
+          install -d -m 700 "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --file "$file" --tag "$image:$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            "${opts[@]}" --metadata-file "$RUNNER_TEMP/rainyun-image.json" --push .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/rainyun-image.json")
+          printf 'service=%s\nimage=%s@%s\n' "$service" "$image" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Deploy the published digest
+        if: vars.RAINYUN_DEPLOY_ENABLED == 'true' && github.ref != 'refs/heads/migration/rainyun-ci-preflight'
+        env:
+          SERVICE: ${{ steps.build.outputs.service }}
+          IMAGE: ${{ steps.build.outputs.image }}
+          RAINYUN_HOST: ${{ vars.RAINYUN_HOST }}
+          SSH_KEY: ${{ secrets.RAINYUN_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.RAINYUN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$RAINYUN_HOST" && test -n "$SSH_KEY" && test -n "$KNOWN_HOSTS"
+          umask 077
+          key=$(mktemp)
+          known=$(mktemp)
+          trap 'unlink "$key"; unlink "$known"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$known"
+          ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$known" "deploy@$RAINYUN_HOST" \
+            "release $SERVICE $GITHUB_SHA $IMAGE"
