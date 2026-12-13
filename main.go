@@ -24,6 +24,7 @@ func main() {
 			for {
 				if b, err := os.ReadFile(marker); err == nil && string(b) == "active\n" {
 					startJobs()
+					log.Print("ROLLOUT_JOBS_STARTED")
 					return
 				}
 				time.Sleep(250 * time.Millisecond)
