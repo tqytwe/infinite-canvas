@@ -46,7 +46,7 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker buildx build --platform linux/amd64 --file "$file" --tag "$image:$GITHUB_SHA" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "com.jisudeng.schema=$(git rev-parse "HEAD:$schema")" --label com.jisudeng.rollout=1 \
+            --label "com.jisudeng.schema=$(git rev-parse "HEAD:$schema")" --label com.jisudeng.rollout=1 --label com.jisudeng.jobs-ack=1 \
             "${opts[@]}" --metadata-file "$RUNNER_TEMP/rainyun-image.json" --push .
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/rainyun-image.json")
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
