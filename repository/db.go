@@ -45,6 +45,26 @@ func DB() (*gorm.DB, error) {
 			driver = "sqlite"
 		}
 		dsn := config.Cfg.DatabaseDSN
+		if os.Getenv("ROLLOUT_ACTIVE_FILE") != "" {
+			path, _, _ := strings.Cut(dsn, "?")
+			if driver != "sqlite" || !filepath.IsAbs(path) {
+				dbErr = errors.New("rollout requires an absolute SQLite path")
+				return
+			}
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+				dbErr = errors.New("existing canvas database required")
+				return
+			}
+			db, dbErr = gorm.Open(sqlite.Open("file:"+path+"?mode=rw&_pragma=busy_timeout(5000)"), &gorm.Config{})
+			if dbErr == nil {
+				var id string
+				dbErr = db.Raw("SELECT id FROM users LIMIT 1").Row().Scan(&id)
+			}
+			if dbErr == nil && !db.Migrator().HasTable(&model.CanvasProject{}) {
+				dbErr = errors.New("missing canvas project table")
+			}
+			return
+		}
 		if driver == "sqlite" && dsn != ":memory:" {
 			_ = os.MkdirAll(filepath.Dir(dsn), 0755)
 		}

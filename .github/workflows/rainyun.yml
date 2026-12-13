@@ -1,0 +1,60 @@
+name: Rainyun release
+on:
+  push:
+    branches: [play/main, upgrade/official-v071-20260920, main, codex/rainyun-bluegreen-ci-20261213]
+permissions:
+  contents: read
+concurrency:
+  group: rainyun-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: >-
+      (github.repository == 'tqytwe/sub2api' && github.ref == 'refs/heads/play/main') ||
+      (github.repository == 'tqytwe/infinite-canvas' && github.ref == 'refs/heads/upgrade/official-v071-20260920') ||
+      (github.repository == 'tqytwe/BEpusdt' && github.ref == 'refs/heads/main') ||
+      (github.repository_owner == 'tqytwe' && github.ref == 'refs/heads/codex/rainyun-bluegreen-ci-20261213')
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Build and publish commit image
+        id: image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          file=Dockerfile
+          opts=()
+          case "${GITHUB_REPOSITORY,,}" in
+            tqytwe/sub2api) schema=backend/migrations; opts=(--build-arg "COMMIT=$GITHUB_SHA" --build-arg GOPROXY=https://proxy.golang.org,direct --build-arg GOSUMDB=sum.golang.org) ;;
+            tqytwe/infinite-canvas) schema=model ;;
+            tqytwe/bepusdt) schema=app/model; file=dockerfile; opts=(--build-arg "VERSION=$GITHUB_SHA") ;;
+            *) exit 2 ;;
+          esac
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-rainyun"
+          export DOCKER_CONFIG="$RUNNER_TEMP/rainyun-docker"
+          install -d -m 700 "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --file "$file" --tag "$image:$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "com.jisudeng.schema=$(git rev-parse "HEAD:$schema")" --label com.jisudeng.rollout=1 \
+            "${opts[@]}" --metadata-file "$RUNNER_TEMP/rainyun-image.json" --push .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/rainyun-image.json")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: build
+    name: rainyun-${{ needs.build.outputs.digest }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Record release for the server
+        run: echo 'Build finished. Only successful production branch runs are eligible for deployment.' >> "$GITHUB_STEP_SUMMARY"
